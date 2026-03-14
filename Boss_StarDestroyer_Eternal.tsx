@@ -6,9 +6,20 @@ import { Enemy, useGameStore } from '../../../store/gameStore';
 import { playSound } from '../../../utils/audio';
 import { Billboard } from '@react-three/drei';
 
+// 帝王级歼星舰"永恒号" - 最终修正版
 const CONFIG = {
-  SIZE: { length: 70, width: 50, height: 18, frontHeight: 2 },
-  POSITION: { y: 20, z: -60, combatZ: -35 },
+  SIZE: { 
+    length: 150,     // Z: -75(舰首) 到 +75(舰尾) 
+    width: 50,       // 后缘宽度 X:±25
+    frontWidth: 16,  // 前缘宽度 X:±8
+    height: 28,      
+    frontHeight: 2   
+  },
+  POSITION: { 
+    y: 25,           
+    z: -80,          
+    combatZ: -60     
+  },
   PHASE: { P2: 0.7, P3: 0.3 },
   ATTACK: {
     mainCannonCD: 2.5,
@@ -34,10 +45,9 @@ const COLORS = {
   mainWeapon: 0xFF0000,
   hangarOrange: 0xFF4400,
   bridgeCyan: 0x00FFFF,
-  panel: 0x2A3038
+  panel: 0x2A3038,
+  stripeRed: 0xCC0000
 };
-
-type AttackPattern = 'main_cannon' | 'broadside' | 'hangar_spawn' | 'missile_barrage' | 'tracking_shot' | 'doomsday' | 'idle';
 
 export function Boss_StarDestroyer_Eternal({ enemy }: { enemy: Enemy }) {
   if (!enemy) return null;
@@ -52,7 +62,7 @@ export function Boss_StarDestroyer_Eternal({ enemy }: { enemy: Enemy }) {
   const [isCharging, setIsCharging] = useState(false);
   const [chargeProgress, setChargeProgress] = useState(0);
   const [isInvulnerable, setIsInvulnerable] = useState(false);
-  const [currentAttack, setCurrentAttack] = useState<AttackPattern>('idle');
+  const [currentAttack, setCurrentAttack] = useState('idle');
   const [isDead, setIsDead] = useState(false);
   
   const phaseLock = useRef(false);
@@ -84,45 +94,50 @@ export function Boss_StarDestroyer_Eternal({ enemy }: { enemy: Enemy }) {
     bridge: new THREE.MeshStandardMaterial({ 
       color: COLORS.bridgeCyan, emissive: COLORS.bridgeCyan, emissiveIntensity: 2, flatShading: true
     }),
-    panel: new THREE.MeshBasicMaterial({ color: COLORS.panel, transparent: true, opacity: 0.3 })
+    armorGrid: new THREE.MeshBasicMaterial({ color: 0x1A1F24, transparent: true, opacity: 0.6 })
   }), []);
 
-  // 双楔形舰体几何（正视图倒三角+侧视图楔形+顶视图三角）
+  const { length, width, frontWidth, height, frontHeight } = CONFIG.SIZE;
+  const halfL = length / 2;       // 75
+  const halfW = width / 2;        // 25
+  const frontHalfW = frontWidth / 2; // 8
+
+  const getSurfaceY = (z: number) => {
+    const t = (z - (-halfL)) / length;
+    return frontHeight + (height - frontHeight) * t;
+  };
+
+  const getSideX = (z: number) => {
+    const t = (z - (-halfL)) / length;
+    return frontHalfW + (halfW - frontHalfW) * t;
+  };
+
   const hullGeometry = useMemo(() => {
-    const { length, width, height, frontHeight } = CONFIG.SIZE;
-    const halfW = width / 2;
-    const halfL = length / 2;
-    
-    // 6顶点定义封闭楔形
     const vertices = new Float32Array([
-      // 上表面（前尖后宽）
-      0, frontHeight, halfL,           // 0 前上 (舰首)
-      -halfW, height, -halfL,          // 1 后左上
-      halfW, height, -halfL,           // 2 后右上
-      
-      // 下表面
-      0, 0, halfL,                     // 3 前下
-      halfW, 0, -halfL,                // 5 后右下（顺序为顺时针）
-      -halfW, 0, -halfL,               // 4 后左下
-      
-      // 左侧面（梯形）
-      0, frontHeight, halfL, 0, -halfW, 0, -halfL, -halfW, height, -halfL,
-      0, frontHeight, halfL, 0, 0, halfL, -halfW, 0, -halfL,
-      
-      // 右侧面
-      0, frontHeight, halfL, halfW, height, -halfL, halfW, 0, -halfL,
-      0, frontHeight, halfL, halfW, 0, -halfL, 0, 0, halfL,
-      
-      // 后侧面（垂直矩形）
-      -halfW, height, -halfL, -halfW, 0, -halfL, halfW, 0, -halfL,
-      -halfW, height, -halfL, halfW, 0, -halfL, halfW, height, -halfL
+      -frontHalfW, frontHeight, -halfL,
+      frontHalfW, frontHeight, -halfL,
+      halfW, height, halfL,
+      -halfW, height, halfL,
+      -frontHalfW * 0.25, 0, -halfL,
+      frontHalfW * 0.25, 0, -halfL,
+      halfW, 0, halfL,
+      -halfW, 0, halfL
     ]);
+    
+    const indices = [
+      0, 2, 1, 0, 3, 2,
+      4, 5, 6, 4, 6, 7,
+      0, 3, 4, 3, 7, 4,
+      1, 5, 2, 5, 6, 2,
+      0, 4, 5, 0, 5, 1,
+      3, 2, 6, 3, 6, 7
+    ];
     
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(vertices, 3));
+    geo.setIndex(indices);
     geo.computeVertexNormals();
-    
-    return { mesh: geo, edges: new THREE.EdgesGeometry(geo) };
+    return { mesh: geo };
   }, []);
 
   const clearAllTimers = useCallback(() => {
@@ -146,13 +161,13 @@ export function Boss_StarDestroyer_Eternal({ enemy }: { enemy: Enemy }) {
       deathAnimRef.current.startTime = performance.now();
       playSound('critical_explosion');
       clearAllTimers();
-      deathAnimRef.current.particles = Array.from({ length: 60 }, () => ({
-        pos: new Vector3((Math.random() - 0.5) * 40, (Math.random() - 0.5) * 20, (Math.random() - 0.5) * 60),
-        vel: new Vector3((Math.random() - 0.5) * 20, Math.random() * 15, (Math.random() - 0.5) * 20),
+      deathAnimRef.current.particles = Array.from({ length: 80 }, () => ({
+        pos: new Vector3((Math.random() - 0.5) * 60, (Math.random() - 0.5) * 30, (Math.random() - 0.5) * 100),
+        vel: new Vector3((Math.random() - 0.5) * 25, Math.random() * 20, (Math.random() - 0.5) * 25),
         life: 1.0
       }));
     }
-  }, [enemy.isDying, isDead, clearAllTimers]);
+  }, [enemy.isDying, isDead]);
 
   useFrame((state, delta) => {
     if (!groupRef.current || gameState !== 'playing' || isPaused) return;
@@ -193,29 +208,25 @@ export function Boss_StarDestroyer_Eternal({ enemy }: { enemy: Enemy }) {
       }
     }
 
-    // 入场与悬浮
     if (group.position.z < CONFIG.POSITION.combatZ) {
-      group.position.z += delta * 8;
-      group.position.y = CONFIG.POSITION.y + Math.sin(time * 1.5) * 1;
+      group.position.z += delta * 10;
+      group.position.y = CONFIG.POSITION.y + Math.sin(time * 1.5) * 1.5;
     } else {
-      group.position.y = CONFIG.POSITION.y + Math.sin(time * 0.3) * 0.5;
+      group.position.y = CONFIG.POSITION.y + Math.sin(time * 0.3) * 0.8;
     }
-    group.rotation.z = Math.sin(time * 0.15) * 0.03;
+    group.rotation.z = Math.sin(time * 0.12) * 0.02;
 
-    // 炮塔瞄准
     if (mainCannonRef.current && camera) {
       const target = Math.atan2(camera.position.x - group.position.x, camera.position.z - group.position.z);
       mainCannonRef.current.rotation.y = THREE.MathUtils.lerp(mainCannonRef.current.rotation.y, target, delta * 1.2);
     }
 
-    // 攻击逻辑
     if (!isCharging) executeAttacks(time);
     else updateDoomsdayCharge();
 
-    // 攻击特效
     if (currentAttack !== 'idle' && attackStartTime.current > 0) {
       const attackTime = (performance.now() - attackStartTime.current) / 1000;
-      const duration = CONFIG.ATTACK.duration[currentAttack];
+      const duration = CONFIG.ATTACK.duration[currentAttack as keyof typeof CONFIG.ATTACK.duration];
       if (attackTime > duration) { setCurrentAttack('idle'); attackStartTime.current = 0; }
       else {
         const p = attackTime / duration;
@@ -258,12 +269,17 @@ export function Boss_StarDestroyer_Eternal({ enemy }: { enemy: Enemy }) {
     for (let i = 0; i < 3; i++) {
       timersRef.current.push(window.setTimeout(() => {
         if (!groupRef.current) return;
-        const spawnPos = new Vector3(groupRef.current.position.x, groupRef.current.position.y - 2, groupRef.current.position.z - 35);
+        // 炮弹从底部向下发射
+        const spawnPos = new Vector3(
+          groupRef.current.position.x,
+          groupRef.current.position.y - 8, // 炮口下方
+          groupRef.current.position.z - 75  // 舰首
+        );
         spawnEnemy({
           id: `laser_${Date.now()}_${i}`,
           type: 'heavy_laser',
           position: [spawnPos.x, spawnPos.y, spawnPos.z],
-          health: 999, maxHealth: 999, speed: 30,
+          health: 999, maxHealth: 999, speed: 40,
           rotation: [0, mainCannonRef.current?.rotation.y || 0, 0],
           isDying: false
         });
@@ -277,22 +293,21 @@ export function Boss_StarDestroyer_Eternal({ enemy }: { enemy: Enemy }) {
     const side = Math.random() > 0.5 ? 1 : -1;
     if (!groupRef.current) return;
     
-    for (let i = 0; i < 3; i++) {
-      const zOffset = -10 + i * 8;
-      const xOffset = side * (15 + i * 5);
-      spawnEnemy({
-        id: `bolt_${Date.now()}_${i}`,
-        type: 'plasma_bolt',
-        position: [
-          groupRef.current.position.x + xOffset,
-          groupRef.current.position.y + 5,
-          groupRef.current.position.z + zOffset
-        ],
-        health: 1, maxHealth: 1, speed: 18,
-        rotation: [0, side * 0.5, 0],
-        isDying: false
-      });
-    }
+    const zPos = 0;
+    const sideX = getSideX(zPos) + 2;
+    
+    spawnEnemy({
+      id: `bolt_${Date.now()}`,
+      type: 'plasma_bolt',
+      position: [
+        groupRef.current.position.x + sideX * side,
+        groupRef.current.position.y + getSurfaceY(zPos) * 0.5,
+        groupRef.current.position.z + zPos
+      ],
+      health: 1, maxHealth: 1, speed: 22,
+      rotation: [0, side * 0.5, 0],
+      isDying: false
+    });
   };
 
   const fireHangarSpawn = () => {
@@ -307,8 +322,8 @@ export function Boss_StarDestroyer_Eternal({ enemy }: { enemy: Enemy }) {
         spawnEnemy({
           id: `fighter_${Date.now()}_${i}`,
           type: 'tie_fighter',
-          position: [enemy.position[0] + (i - 1.5) * 4, enemy.position[1] - 4, enemy.position[2] - 10],
-          health: 50000, maxHealth: 50000, speed: 10, isDying: false
+          position: [enemy.position[0] + (i - 1.5) * 6, enemy.position[1] - 6, enemy.position[2] - 20],
+          health: 50000, maxHealth: 50000, speed: 12, isDying: false
         });
       }, i * 250));
     }
@@ -320,8 +335,8 @@ export function Boss_StarDestroyer_Eternal({ enemy }: { enemy: Enemy }) {
     spawnEnemy({
       id: `homing_${Date.now()}`,
       type: 'homing_missile',
-      position: [enemy.position[0], enemy.position[1] + 5, enemy.position[2] - 20],
-      health: 2, maxHealth: 2, speed: 8, isDying: false
+      position: [enemy.position[0], enemy.position[1] + 8, enemy.position[2] - 30],
+      health: 2, maxHealth: 2, speed: 10, isDying: false
     });
   };
 
@@ -336,11 +351,11 @@ export function Boss_StarDestroyer_Eternal({ enemy }: { enemy: Enemy }) {
         id: `missile_${Date.now()}_${i}`,
         type: 'missile',
         position: [
-          enemy.position[0] + Math.cos(angle) * 15,
-          enemy.position[1] + Math.sin(angle) * 5,
-          enemy.position[2] + Math.sin(angle) * 5
+          enemy.position[0] + Math.cos(angle) * 25,
+          enemy.position[1] + Math.sin(angle) * 8,
+          enemy.position[2] + Math.sin(angle) * 10
         ],
-        health: 1, maxHealth: 1, speed: 12 + Math.random() * 6,
+        health: 1, maxHealth: 1, speed: 15 + Math.random() * 5,
         rotation: [0, angle, 0], isDying: false
       });
     }
@@ -358,7 +373,7 @@ export function Boss_StarDestroyer_Eternal({ enemy }: { enemy: Enemy }) {
       spawnEnemy({
         id: `doomsday_${Date.now()}`,
         type: 'doomsday_laser',
-        position: [enemy.position[0], enemy.position[1], enemy.position[2] - 36],
+        position: [enemy.position[0], enemy.position[1] - 8, enemy.position[2] - 75],
         health: 9999, maxHealth: 9999, speed: 0, isDying: false
       });
       setIsCharging(false);
@@ -373,150 +388,224 @@ export function Boss_StarDestroyer_Eternal({ enemy }: { enemy: Enemy }) {
         id: `shield_${enemy.id}_${i}_${Date.now()}`,
         type: 'shield_orb',
         position: [
-          enemy.position[0] + Math.cos(angle) * 30,
-          enemy.position[1] + Math.sin(angle) * 10,
-          enemy.position[2] + Math.sin(angle) * 15
+          enemy.position[0] + Math.cos(angle) * 45,
+          enemy.position[1] + Math.sin(angle) * 15,
+          enemy.position[2] + Math.sin(angle) * 20
         ],
         health: 200000, maxHealth: 200000, speed: 0, isDying: false
       });
     }
   };
 
+  // 坐标定义
+  const cannonZ = -halfL;
+  const cannonY = 0;
+  
+  const bridgeZ = 65;
+  const bridgeBaseY = getSurfaceY(bridgeZ);
+  const bridgeCenterY = bridgeBaseY + 2.5;
+  
+  const engineZ = halfL;
+  const engineOutward = 28;
+  const engineY = 14;
+
   return (
     <group ref={groupRef} rotation={[0, Math.PI, 0]}>
-      {/* 主体舰体 */}
       <mesh geometry={hullGeometry.mesh} castShadow receiveShadow>
         <primitive object={materials.hull} attach="material" />
       </mesh>
-      <lineSegments geometry={hullGeometry.edges}>
-        <lineBasicMaterial color={COLORS.panel} linewidth={2} />
-      </lineSegments>
 
-      {/* 主炮组 - 正视图底部红色发光体 */}
-      <group ref={mainCannonRef} position={[0, -1, 35]}>
-        <mesh position={[-1.5, 0, 2]} rotation={[Math.PI/2, 0, 0]}>
-          <cylinderGeometry args={[0.6, 0.8, 4, 8]} />
+      {/* 纵向甲板线（仅前段，避免后缘悬空） */}
+      {[0, -6, 6].map((xOffset, i) => (
+        <mesh key={`deck-${i}`} position={[xOffset, getSurfaceY(-30) + 0.15, -30]}>
+          <boxGeometry args={[0.15, 0.1, 80]} />
+          <primitive object={materials.armorGrid} attach="material" />
+        </mesh>
+      ))}
+
+      {/* 横向分段线 */}
+      {[-60, -30, 0, 30, 60].map((zPos, i) => {
+        const widthAtZ = getSideX(zPos) * 1.6;
+        return (
+          <mesh key={`seg-${i}`} position={[0, getSurfaceY(zPos) + 0.15, zPos]}>
+            <boxGeometry args={[widthAtZ, 0.1, 0.3]} />
+            <primitive object={materials.armorGrid} attach="material" />
+          </mesh>
+        );
+      })}
+
+      {/* 侧面格栅 */}
+      {[-1, 1].map(side => 
+        [45, 50, 55, 60].map((zPos, i) => {
+          const sideX = getSideX(zPos);
+          return (
+            <mesh key={`g-${side}-${i}`} position={[sideX * side + 0.2 * side, getSurfaceY(zPos) * 0.6, zPos]}>
+              <boxGeometry args={[0.2, 6, 0.4]} />
+              <primitive object={materials.armorGrid} attach="material" />
+            </mesh>
+          );
+        })
+      )}
+
+      {/* 侧面阴影线 */}
+      {[-1, 1].map(side => (
+        <mesh key={`shadow-${side}`} position={[getSideX(0) * side, 0.1, 0]}>
+          <boxGeometry args={[0.2, 0.2, 140]} />
           <primitive object={materials.dark} attach="material" />
         </mesh>
-        <mesh position={[1.5, 0, 2]} rotation={[Math.PI/2, 0, 0]}>
-          <cylinderGeometry args={[0.6, 0.8, 4, 8]} />
+      ))}
+
+      {/* 主炮组 - 修正：垂直向下，贴合底部 */}
+      <group ref={mainCannonRef} position={[0, cannonY, cannonZ]}>
+        {/* 左炮管 - 垂直向下（默认圆柱轴向为Y，无需旋转） */}
+        <mesh position={[-2.5, -4, 0]}>
+          <cylinderGeometry args={[1.8, 2, 8, 8]} />
           <primitive object={materials.dark} attach="material" />
         </mesh>
-        <mesh position={[-1.5, 0, 4]}>
-          <sphereGeometry args={[0.8, 8, 8]} />
+        {/* 右炮管 */}
+        <mesh position={[2.5, -4, 0]}>
+          <cylinderGeometry args={[1.8, 2, 8, 8]} />
+          <primitive object={materials.dark} attach="material" />
+        </mesh>
+        
+        {/* 发光炮口（底部） */}
+        <mesh position={[-2.5, -8, 0]} rotation={[Math.PI/2, 0, 0]}>
+          <ringGeometry args={[1.6, 1.9, 16]} />
           <primitive object={isCharging ? materials.weaponHot : materials.mainWeapon} attach="material" />
         </mesh>
-        <mesh position={[1.5, 0, 4]}>
-          <sphereGeometry args={[0.8, 8, 8]} />
+        <mesh position={[2.5, -8, 0]} rotation={[Math.PI/2, 0, 0]}>
+          <ringGeometry args={[1.6, 1.9, 16]} />
           <primitive object={isCharging ? materials.weaponHot : materials.mainWeapon} attach="material" />
+        </mesh>
+        
+        {/* 辉光 */}
+        <mesh position={[-2.5, -9, 0]} rotation={[Math.PI/2, 0, 0]} scale={[1.3, 1.3, 1]}>
+          <circleGeometry args={[2.2, 16]} />
+          <meshBasicMaterial color={COLORS.mainWeapon} transparent opacity={0.3} />
+        </mesh>
+        <mesh position={[2.5, -9, 0]} rotation={[Math.PI/2, 0, 0]} scale={[1.3, 1.3, 1]}>
+          <circleGeometry args={[2.2, 16]} />
+          <meshBasicMaterial color={COLORS.mainWeapon} transparent opacity={0.3} />
         </mesh>
       </group>
 
-      {/* 侧舷炮列 - 正视图左右红色结构 */}
+      {/* 翼缘灯带 */}
       {[-1, 1].map(side => (
-        <group key={side} position={[side * 22, 6, -5]}>
-          {[0, 1, 2].map(i => (
-            <mesh key={i} position={[side * i * 2, 0, i * 5]} rotation={[0, side * -0.3, 0]}>
-              <boxGeometry args={[2, 1.5, 3]} />
-              <primitive object={materials.dark} attach="material" />
+        <mesh key={`stripe-${side}`} position={[getSideX(30) * side, getSurfaceY(30) * 0.3, 30]}>
+          <boxGeometry args={[0.3, 0.15, 60]} />
+          <primitive object={materials.armorGrid} attach="material" />
+        </mesh>
+      ))}
+
+      {/* 侧舷武器 */}
+      {[-1, 1].map(side => 
+        [-20, 0, 20].map((zPos, i) => {
+          const sideX = getSideX(zPos);
+          return (
+            <group key={`w-${side}-${i}`} position={[(sideX + 1.5) * side, getSurfaceY(zPos) * 0.5, zPos]}>
+              <mesh rotation={[0.15, side * -0.2, 0]}>
+                <boxGeometry args={[2, 1.5, 3.5]} />
+                <primitive object={materials.dark} attach="material" />
+              </mesh>
               <mesh position={[0, 0, 2]} rotation={[Math.PI/2, 0, 0]}>
-                <cylinderGeometry args={[0.4, 0.5, 1.5, 6]} />
+                <cylinderGeometry args={[0.4, 0.5, 1.8, 6]} />
                 <primitive object={materials.engine} attach="material" />
               </mesh>
-            </mesh>
-          ))}
-        </group>
-      ))}
+            </group>
+          );
+        })
+      )}
 
-      {/* 主引擎 - 正视图顶部两侧红色发光体 */}
+      {/* 引擎 */}
       {[-1, 1].map(side => (
-        <group key={side} position={[side * 18, 12, -30]}>
-          <mesh position={[0, 0, -2]} rotation={[Math.PI/2, 0, 0]}>
-            <cylinderGeometry args={[5, 6, 12, 8]} />
+        <group key={`eng-${side}`}>
+          <mesh position={[(halfW + 1.5) * side, engineY, engineZ]} rotation={[0, Math.PI/2, 0]}>
+            <cylinderGeometry args={[1.5, 1.5, 6, 6]} />
             <primitive object={materials.dark} attach="material" />
           </mesh>
-          <mesh position={[0, 0, -8]} rotation={[Math.PI/2, 0, 0]}>
-            <circleGeometry args={[5, 16]} />
-            <meshBasicMaterial color={COLORS.engineRed} toneMapped={false} />
-          </mesh>
-          <mesh position={[0, 0, -8.5]} rotation={[Math.PI/2, 0, 0]} scale={[1.2, 1.2, 1]}>
-            <circleGeometry args={[5, 16]} />
-            <meshBasicMaterial color={COLORS.engineRed} transparent opacity={0.4} />
-          </mesh>
-        </group>
-      ))}
-
-      {/* 机库湾 - 正视图底部中央橙色区域 */}
-      <group position={[0, -2, 8]}>
-        <mesh>
-          <boxGeometry args={[14, 1, 10]} />
-          <primitive object={materials.hangar} attach="material" />
-        </mesh>
-        <mesh position={[-7, 0.5, 0]}>
-          <boxGeometry args={[1, 2, 10]} />
-          <primitive object={materials.dark} attach="material" />
-        </mesh>
-        <mesh position={[7, 0.5, 0]}>
-          <boxGeometry args={[1, 2, 10]} />
-          <primitive object={materials.dark} attach="material" />
-        </mesh>
-      </group>
-
-      {/* 指挥塔 - 正视图顶部中央凸起 */}
-      <group position={[0, 16, 5]}>
-        <mesh position={[0, 2, 0]}>
-          <boxGeometry args={[8, 4, 6]} />
-          <primitive object={materials.hull} attach="material" />
-        </mesh>
-        <mesh position={[0, 5, -1]}>
-          <boxGeometry args={[5, 4, 4]} />
-          <primitive object={materials.hull} attach="material" />
-        </mesh>
-        <mesh position={[0, 8, -1]}>
-          <sphereGeometry args={[1.5, 12, 12]} />
-          <primitive object={materials.bridge} attach="material" />
-        </mesh>
-        <mesh position={[0, 10, -1]}>
-          <cylinderGeometry args={[0.1, 0.1, 3, 4]} />
-          <primitive object={materials.dark} attach="material" />
-        </mesh>
-        <mesh position={[-3, 7, 0]}>
-          <boxGeometry args={[1, 2, 2]} />
-          <primitive object={materials.hull} attach="material" />
-        </mesh>
-        <mesh position={[3, 7, 0]}>
-          <boxGeometry args={[1, 2, 2]} />
-          <primitive object={materials.hull} attach="material" />
-        </mesh>
-      </group>
-
-      {/* 散热格栅 - 侧视图细节 */}
-      {[-1, 1].map(side => (
-        <group key={`grill-${side}`} position={[side * 24, 8, -20]}>
-          {[0, 3, 6].map((y, i) => (
-            <mesh key={i} position={[0, y - 3, 0]}>
-              <boxGeometry args={[0.5, 0.2, 6]} />
+          <group position={[engineOutward * side, engineY, engineZ]}>
+            <mesh rotation={[Math.PI/2, 0, 0]}>
+              <cylinderGeometry args={[5.5, 6.5, 18, 8]} />
               <primitive object={materials.dark} attach="material" />
             </mesh>
-          ))}
+            <mesh position={[0, 9, 0]} rotation={[Math.PI/2, 0, 0]}>
+              <circleGeometry args={[5.5, 16]} />
+              <meshBasicMaterial color={COLORS.engineRed} toneMapped={false} />
+            </mesh>
+            <mesh position={[0, 10, 0]} rotation={[Math.PI/2, 0, 0]} scale={[1.2, 1.2, 1]}>
+              <ringGeometry args={[5.5, 6.5, 16]} />
+              <meshBasicMaterial color={COLORS.engineRed} transparent opacity={0.5} />
+            </mesh>
+          </group>
         </group>
       ))}
 
-      {/* 充能UI */}
+      {/* 机库 */}
+      <group position={[0, -0.75, -20]} rotation={[Math.PI, 0, 0]}>
+        <mesh>
+          <boxGeometry args={[18, 1.5, 14]} />
+          <primitive object={materials.hangar} attach="material" />
+        </mesh>
+        <mesh position={[-9, 0.75, 0]}>
+          <boxGeometry args={[1.5, 2.5, 14]} />
+          <primitive object={materials.dark} attach="material" />
+        </mesh>
+        <mesh position={[9, 0.75, 0]}>
+          <boxGeometry args={[1.5, 2.5, 14]} />
+          <primitive object={materials.dark} attach="material" />
+        </mesh>
+      </group>
+
+      {/* 舰桥 */}
+      <group position={[0, bridgeCenterY, bridgeZ]}>
+        <mesh position={[0, 0, 0]}>
+          <boxGeometry args={[10, 5, 8]} />
+          <primitive object={materials.hull} attach="material" />
+        </mesh>
+        {/* 缓坡过渡（0.3弧度≈17度，而非45度） */}
+        <mesh position={[0, -1.8, -5]} rotation={[0.3, 0, 0]}>
+          <boxGeometry args={[10, 2, 3]} />
+          <primitive object={materials.hull} attach="material" />
+        </mesh>
+        <mesh position={[0, 4, 0]}>
+          <boxGeometry args={[7, 3.5, 5]} />
+          <primitive object={materials.hull} attach="material" />
+        </mesh>
+        <mesh position={[0, 2.25, 0]}>
+          <boxGeometry args={[7.2, 0.2, 5.2]} />
+          <primitive object={materials.dark} attach="material" />
+        </mesh>
+        <mesh position={[0, 7.25, 0]}>
+          <boxGeometry args={[4.5, 3, 3.5]} />
+          <primitive object={materials.hull} attach="material" />
+        </mesh>
+        <mesh position={[0, 5.75, 0]}>
+          <boxGeometry args={[4.7, 0.2, 3.7]} />
+          <primitive object={materials.dark} attach="material" />
+        </mesh>
+        <mesh position={[0, 10.5, 0]}>
+          <sphereGeometry args={[1.8, 12, 12]} />
+          <primitive object={materials.bridge} attach="material" />
+        </mesh>
+        <mesh position={[0, 13.5, 0]}>
+          <cylinderGeometry args={[0.15, 0.15, 4, 4]} />
+          <primitive object={materials.dark} attach="material" />
+        </mesh>
+      </group>
+
+      {/* UI与护盾 */}
       {isCharging && (
-        <Billboard position={[0, 25, 0]} follow={true}>
-          <mesh scale={[chargeProgress * 15, 1, 1]} position={[-(1-chargeProgress)*7.5, 0, 0]}>
-            <planeGeometry args={[15, 1]} />
+        <Billboard position={[0, 35, 0]} follow={true}>
+          <mesh scale={[chargeProgress * 20, 1.5, 1]} position={[-(1-chargeProgress)*10, 0, 0]}>
+            <planeGeometry args={[20, 1.5]} />
             <meshBasicMaterial color={0xFF0000} toneMapped={false} />
           </mesh>
-          <mesh scale={[15, 1, 0]}>
-            <planeGeometry args={[15, 1]} />
+          <mesh scale={[20, 1.5, 1]}>
+            <planeGeometry args={[20, 1.5]} />
             <meshBasicMaterial color={0x330000} wireframe />
           </mesh>
         </Billboard>
       )}
-
-      {/* 护盾 */}
       {isInvulnerable && phase === 2 && (
         <mesh scale={[1.3, 1.3, 1.2]}>
           <boxGeometry args={[CONFIG.SIZE.width, CONFIG.SIZE.height, CONFIG.SIZE.length]} />
